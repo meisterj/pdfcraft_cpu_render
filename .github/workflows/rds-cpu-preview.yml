@@ -1,0 +1,124 @@
+name: PdfCraft RDS CPU preview (Windows x64)
+on:
+  push:
+    branches: [rds-cpu-preview]
+    paths:
+      - '.github/workflows/rds-cpu-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rds-cpu-preview
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'meisterj/pdfcraft_cpu_render' && github.ref == 'refs/heads/rds-cpu-preview'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      PDFCRAFT_BUILD_CHANNEL: stable
+      PDFCRAFT_BUILD_SHA: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+      PDFCRAFT_REQUIRE_WINRES: '1'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - name: Checkout pinned software-renderer source
+        uses: actions/checkout@v4
+        with:
+          ref: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+          persist-credentials: false
+
+      - name: Install Rust MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust install failed' }
+          rustup target add --toolchain stable x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust target install failed' }
+          rustc +stable --version
+
+      - name: Fetch pinned interface translations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (Get-Content craft-i18n.rev -Raw).Trim()
+          if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Invalid i18n revision' }
+          $dir = Join-Path $env:RUNNER_TEMP 'craft-i18n'
+          git init $dir
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+          git -C $dir fetch --depth 1 https://github.com/storytold/craft-i18n.git $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Translation fetch failed' }
+          git -C $dir checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Translation checkout failed' }
+          $actual = git -C $dir rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual.Trim() -ne $sha) { throw 'Wrong translation revision' }
+          "CRAFT_I18N_DIR=$dir" >> $env:GITHUB_ENV
+          "CRAFT_I18N_REQUIRED=1" >> $env:GITHUB_ENV
+          "PDFCRAFT_BUILD_DATE=$([DateTime]::UtcNow.ToString('yyyy-MM-dd'))" >> $env:GITHUB_ENV
+
+      - name: Build native Windows x64 executable
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual.Trim() -ne $env:PDFCRAFT_BUILD_SHA) { throw 'Wrong PdfCraft revision' }
+          cargo +stable build --release --locked -p pdfcraft --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
+
+      - name: Package unsigned preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'PdfCraft-CPU-RDS-x64'
+          New-Item -ItemType Directory -Path $dest | Out-Null
+          $exe = 'target/x86_64-pc-windows-msvc/release/pdfcraft.exe'
+          $b = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
+          $pe = [BitConverter]::ToInt32($b, 0x3c)
+          if ($b[0] -ne 77 -or $b[1] -ne 90 -or $pe -lt 0 -or $pe -gt ($b.Length-0x5e)) { throw 'Invalid PE' }
+          if ([BitConverter]::ToUInt32($b,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($b,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($b,$pe+0x5c) -ne 2) { throw 'Not an x64 Windows GUI executable' }
+          Copy-Item $exe $dest
+          foreach ($notice in @('LICENSE-MIT','LICENSE-APACHE','NOTICE','assets/app-icon/LICENSE-document.txt')) { Copy-Item $notice $dest }
+          @'
+          @echo off
+          setlocal
+          if exist "%~dp0portable.txt" (
+            echo Remove portable.txt before using shared RDS installations.
+            pause
+            exit /b 1
+          )
+          set "PDFCRAFT_RENDERER=software"
+          start "" "%~dp0pdfcraft.exe"
+          endlocal
+          '@ | Set-Content -LiteralPath (Join-Path $dest 'Start-PdfCraft-CPU.cmd') -Encoding ascii
+          @'
+          PdfCraft CPU/RDS preview - native Windows x64 build
+          Source: https://github.com/storytold/pdfcraft/pull/8129
+          Commit: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+          Unofficial unsigned test build; not suitable for production until validated.
+          Close any other PdfCraft instances, extract the full archive into its own folder, and double-click Start-PdfCraft-CPU.cmd.
+          This explicitly selects the software renderer. Check %APPDATA%\PdfCraft\data\logs\pdfcraft.log for "renderer: software".
+          Shared RDS install: keep program files read only for users; do NOT create portable.txt in the shared folder.
+          PdfCraft uses normal per-user settings; use a test account or back up settings first.
+          OCR model files and external craft-fonts are not included. No installer or file associations are created.
+          '@ | Set-Content -LiteralPath (Join-Path $dest 'README-RDS.txt') -Encoding utf8
+          $hash = (Get-FileHash (Join-Path $dest 'pdfcraft.exe') -Algorithm SHA256).Hash
+          "$hash  pdfcraft.exe" | Set-Content -LiteralPath (Join-Path $dest 'SHA256.txt') -Encoding ascii
+
+      - name: Run focused software-renderer regression tests
+        shell: pwsh
+        run: |
+          cargo +stable test --release --locked -p pdfcraft --bin pdfcraft --target x86_64-pc-windows-msvc soft::
+          if ($LASTEXITCODE -ne 0) { throw 'Software renderer tests failed' }
+          cargo +stable test --release --locked -p pdfcraft --bin pdfcraft --target x86_64-pc-windows-msvc the_window_is_drawn_on_the_processor
+          if ($LASTEXITCODE -ne 0) { throw 'Renderer selection test failed' }
+
+      - name: Upload Windows test ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: PdfCraft-CPU-RDS-x64-preview
+          path: ${{ runner.temp }}/PdfCraft-CPU-RDS-x64/
+          if-no-files-found: error
+          retention-days: 7

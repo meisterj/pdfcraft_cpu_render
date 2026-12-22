@@ -4,6 +4,7 @@ on:
     branches: [rds-cpu-preview]
     paths:
       - '.github/workflows/rds-cpu-preview.yml'
+      - 'apps/pdfcraft/src/**'
   workflow_dispatch:
 
 permissions:
@@ -22,14 +23,14 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
       PDFCRAFT_BUILD_CHANNEL: stable
-      PDFCRAFT_BUILD_SHA: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+      PDFCRAFT_BUILD_SHA: ${{ github.sha }}
       PDFCRAFT_REQUIRE_WINRES: '1'
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
-      - name: Checkout pinned software-renderer source
+      - name: Checkout patched software-renderer branch
         uses: actions/checkout@v4
         with:
-          ref: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Install Rust MSVC
@@ -96,7 +97,8 @@ jobs:
           @'
           PdfCraft CPU/RDS preview - native Windows x64 build
           Source: https://github.com/storytold/pdfcraft/pull/8129
-          Commit: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+          Software-renderer base commit: eeac4e58fc333d301e8b19e7e9f92c4f8e3b25f5
+          Exact build commit: see BUILD-COMMIT.txt
           Unofficial unsigned test build; not suitable for production until validated.
           Close any other PdfCraft instances, extract the full archive into its own folder, and double-click Start-PdfCraft-CPU.cmd.
           This explicitly selects the software renderer. Check %APPDATA%\PdfCraft\data\logs\pdfcraft.log for "renderer: software".
@@ -104,6 +106,7 @@ jobs:
           PdfCraft uses normal per-user settings; use a test account or back up settings first.
           OCR model files and external craft-fonts are not included. No installer or file associations are created.
           '@ | Set-Content -LiteralPath (Join-Path $dest 'README-RDS.txt') -Encoding utf8
+          $env:PDFCRAFT_BUILD_SHA | Set-Content -LiteralPath (Join-Path $dest 'BUILD-COMMIT.txt') -Encoding ascii
           $hash = (Get-FileHash (Join-Path $dest 'pdfcraft.exe') -Algorithm SHA256).Hash
           "$hash  pdfcraft.exe" | Set-Content -LiteralPath (Join-Path $dest 'SHA256.txt') -Encoding ascii
 
@@ -114,6 +117,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Software renderer tests failed' }
           cargo +stable test --release --locked -p pdfcraft --bin pdfcraft --target x86_64-pc-windows-msvc the_window_is_drawn_on_the_processor
           if ($LASTEXITCODE -ne 0) { throw 'Renderer selection test failed' }
+          cargo +stable test --release --locked -p pdfcraft --bin pdfcraft --target x86_64-pc-windows-msvc a_failed_update_says_why_at_the_next_start
+          if ($LASTEXITCODE -ne 0) { throw 'Startup notification regression test failed' }
 
       - name: Upload Windows test ZIP
         uses: actions/upload-artifact@v4
